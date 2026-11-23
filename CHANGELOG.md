@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Hidden internal inputs** (`Audio/Source/Internal`), such as a Bluetooth
+  headset's raw microphone, no longer appear in the device lists.
+
 ## [0.6.0]
 
 ### Added

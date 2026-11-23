@@ -1027,15 +1027,17 @@ fn update_device_route(inner: &Rc<RefCell<Inner>>, dev_id: u32, pod: &pipewire::
 	}
 }
 
-/// PipeWire `channelVolumes` are linear; the user-facing scale is cubic.
 /// Whether `media_class` is `class` or one of its subclasses, such as
-/// `Audio/Source/Virtual` for `Audio/Source`.
+/// `Audio/Source/Virtual` for `Audio/Source`. `Internal` nodes are left out:
+/// WirePlumber hides them behind a node of its own, such as the raw input of a
+/// Bluetooth headset behind its standing microphone.
 fn is_class(media_class: &str, class: &str) -> bool {
 	media_class
 		.strip_prefix(class)
-		.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+		.is_some_and(|rest| rest.is_empty() || (rest.starts_with('/') && rest != "/Internal"))
 }
 
+/// PipeWire `channelVolumes` are linear; the user-facing scale is cubic.
 fn cubic_to_linear(cubic: f32) -> f32 {
 	cubic.powi(3)
 }
@@ -1055,5 +1057,11 @@ mod tests {
 		assert!(!is_class("Audio/SourceX", "Audio/Source"));
 		assert!(!is_class("Audio/Sink", "Audio/Source"));
 		assert!(!is_class("Stream/Input/Audio", "Audio/Source"));
+	}
+
+	#[test]
+	fn internal_nodes_are_not_devices() {
+		assert!(!is_class("Audio/Source/Internal", "Audio/Source"));
+		assert!(!is_class("Stream/Input/Audio/Internal", "Audio/Source"));
 	}
 }
