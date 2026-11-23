@@ -13,7 +13,8 @@ use anyhow::Result;
 
 use crate::command::Command;
 
-use super::pod::{set_device_route, set_node_props};
+use super::bluez::{self, ProfileInfo};
+use super::pod::{set_device_profile, set_device_route, set_node_props};
 use super::{AppDesc, Channels, SinkDesc, SinkSnapshot};
 
 /// Per-node info we track to resolve and mutate the default sink.
@@ -55,6 +56,12 @@ impl NodeRef {
 struct DeviceRef {
 	proxy: pipewire::device::Device,
 	routes: HashMap<i32, RouteInfo>,
+	/// For a Bluetooth device: its address, its profiles by index, and the
+	/// profiles each of its input routes works in, by route index — what it takes
+	/// to wake a headset microphone (see [`bluez`]).
+	bluez_address: Option<String>,
+	profiles: HashMap<i32, ProfileInfo>,
+	input_routes: HashMap<i32, Vec<i32>>,
 	_listener: pipewire::device::DeviceListener,
 }
 
@@ -184,6 +191,33 @@ impl Inner {
 			.iter()
 			.find(|(_, n)| n.is_source && n.name == name)
 			.map(|(id, _)| *id)
+	}
+
+	/// When `source` is the microphone of a Bluetooth headset in a profile without
+	/// one, switch the headset to a profile that has it; the configured default
+	/// then takes as soon as the microphone appears.
+	fn wake_headset(&self, source: &str) {
+		if self.source_id_by_name(source).is_some() {
+			return;
+		}
+		let Some(address) = bluez::source_address(source) else {
+			return;
+		};
+		let Some(dev) = self
+			.devices
+			.values()
+			.find(|d| d.bluez_address.as_deref() == Some(address.as_str()))
+		else {
+			log::warn!("no Bluetooth device {address} for '{source}'");
+			return;
+		};
+		match bluez::headset_profile(&dev.profiles, &dev.input_routes) {
+			Some(index) => {
+				log::info!("switching {address} to profile {index} for '{source}'");
+				set_device_profile(&dev.proxy, index);
+			}
+			None => log::warn!("Bluetooth device {address} has no profile with an input"),
+		}
 	}
 
 	/// The device and hardware route a node sits on, once that route is known.
@@ -592,16 +626,26 @@ fn on_global(
 				}
 			};
 			let id = global.id;
+			let is_bluez = props.get("device.api") == Some("bluez5");
 			let inner_p = inner.clone();
 			let inner_di = inner.clone();
 			let listener = device
 				.add_listener_local()
-				.info(move |_info| {
+				.info(move |info| {
+					if is_bluez
+						&& let Some(address) =
+							info.props().and_then(|p| p.get("api.bluez5.address"))
+						&& let Some(dev) = inner_di.borrow_mut().devices.get_mut(&id)
+					{
+						dev.bluez_address = Some(address.to_ascii_uppercase());
+					}
 					// The device emits info whenever its profile/routes change
 					// (e.g. Astro A50 game<->chat). Re-enumerate routes so the
 					// newly-active route index/device gets captured — `subscribe`
 					// alone does not reliably deliver it, and a one-shot re-enum on
 					// node-add fires too early (before the route settles).
+					// A Bluetooth device's routes come and go with the connected
+					// profiles, so its input routes are re-read too.
 					if let Some(dev) = inner_di.borrow().devices.get(&id) {
 						dev.proxy.enum_params(
 							0,
@@ -609,24 +653,46 @@ fn on_global(
 							0,
 							u32::MAX,
 						);
+						if is_bluez {
+							dev.proxy.enum_params(
+								0,
+								Some(pipewire::spa::param::ParamType::EnumRoute),
+								0,
+								u32::MAX,
+							);
+						}
 					}
 				})
 				.param(move |_seq, param_type, _index, _next, pod| {
-					if param_type == pipewire::spa::param::ParamType::Route
-						&& let Some(pod) = pod
-					{
-						update_device_route(&inner_p, id, pod);
+					use pipewire::spa::param::ParamType;
+					let Some(pod) = pod else { return };
+					match param_type {
+						ParamType::Route => update_device_route(&inner_p, id, pod),
+						ParamType::EnumProfile => update_device_profile(&inner_p, id, pod),
+						ParamType::EnumRoute => update_device_input_route(&inner_p, id, pod),
+						_ => {}
 					}
 				})
 				.register();
 			device.subscribe_params(&[pipewire::spa::param::ParamType::Route]);
 			device.enum_params(0, Some(pipewire::spa::param::ParamType::Route), 0, u32::MAX);
+			if is_bluez {
+				for param in [
+					pipewire::spa::param::ParamType::EnumProfile,
+					pipewire::spa::param::ParamType::EnumRoute,
+				] {
+					device.enum_params(0, Some(param), 0, u32::MAX);
+				}
+			}
 
 			inner.borrow_mut().devices.insert(
 				id,
 				DeviceRef {
 					proxy: device,
 					routes: HashMap::new(),
+					bluez_address: None,
+					profiles: HashMap::new(),
+					input_routes: HashMap::new(),
 					_listener: listener,
 				},
 			);
@@ -811,6 +877,7 @@ fn on_command(inner: &Rc<RefCell<Inner>>, cmd: Command) {
 						Some(&value),
 					);
 					log::info!("set configured default source -> {name}");
+					b.wake_headset(name);
 				}
 				None => log::warn!("No 'default' metadata available; cannot switch source"),
 			}
@@ -1024,6 +1091,87 @@ fn update_device_route(inner: &Rc<RefCell<Inner>>, dev_id: u32, pod: &pipewire::
 		b.refresh_sinks();
 		b.refresh_sources();
 		b.publish();
+	}
+}
+
+/// Parse an `EnumProfile` POD from a device and cache the profile's priority
+/// and availability by index.
+fn update_device_profile(inner: &Rc<RefCell<Inner>>, dev_id: u32, pod: &pipewire::spa::pod::Pod) {
+	use pipewire::spa::pod::Value;
+	use pipewire::spa::pod::deserialize::PodDeserializer;
+	use pipewire::spa::sys;
+
+	let Ok((_, Value::Object(obj))) = PodDeserializer::deserialize_from::<Value>(pod.as_bytes())
+	else {
+		return;
+	};
+	let mut index = None;
+	let mut priority = 0;
+	let mut available = true;
+	for prop in obj.properties {
+		match (prop.key, prop.value) {
+			(sys::SPA_PARAM_PROFILE_index, Value::Int(i)) => index = Some(i),
+			(sys::SPA_PARAM_PROFILE_priority, Value::Int(p)) => priority = p,
+			(sys::SPA_PARAM_PROFILE_available, Value::Id(a)) => {
+				available = a.0 != sys::SPA_PARAM_AVAILABILITY_no;
+			}
+			_ => {}
+		}
+	}
+	if let Some(index) = index
+		&& let Some(dev) = inner.borrow_mut().devices.get_mut(&dev_id)
+	{
+		dev.profiles.insert(
+			index,
+			ProfileInfo {
+				priority,
+				available,
+			},
+		);
+	}
+}
+
+/// Parse an `EnumRoute` POD from a device and cache, for an available input
+/// route, the profiles it works in.
+fn update_device_input_route(
+	inner: &Rc<RefCell<Inner>>,
+	dev_id: u32,
+	pod: &pipewire::spa::pod::Pod,
+) {
+	use pipewire::spa::pod::deserialize::PodDeserializer;
+	use pipewire::spa::pod::{Value, ValueArray};
+	use pipewire::spa::sys;
+
+	let Ok((_, Value::Object(obj))) = PodDeserializer::deserialize_from::<Value>(pod.as_bytes())
+	else {
+		return;
+	};
+	let mut index = None;
+	let mut input = false;
+	let mut available = true;
+	let mut profiles = Vec::new();
+	for prop in obj.properties {
+		match (prop.key, prop.value) {
+			(sys::SPA_PARAM_ROUTE_index, Value::Int(i)) => index = Some(i),
+			(sys::SPA_PARAM_ROUTE_direction, Value::Id(d)) => {
+				input = d.0 == sys::SPA_DIRECTION_INPUT;
+			}
+			(sys::SPA_PARAM_ROUTE_available, Value::Id(a)) => {
+				available = a.0 != sys::SPA_PARAM_AVAILABILITY_no;
+			}
+			(sys::SPA_PARAM_ROUTE_profiles, Value::ValueArray(ValueArray::Int(p))) => profiles = p,
+			_ => {}
+		}
+	}
+	let Some(index) = index else { return };
+	let mut b = inner.borrow_mut();
+	let Some(dev) = b.devices.get_mut(&dev_id) else {
+		return;
+	};
+	if input && available {
+		dev.input_routes.insert(index, profiles);
+	} else {
+		dev.input_routes.remove(&index);
 	}
 }
 

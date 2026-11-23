@@ -1,6 +1,6 @@
-//! Building and sending SPA Props / Route PODs — the low-level hardware writes.
+//! Building and sending SPA Props / Route / Profile PODs — the low-level hardware writes.
 //!
-//! Both helpers take an already-linear volume (`linear = cubic³`, see the parent
+//! The volume helpers take an already-linear volume (`linear = cubic³`, see the parent
 //! module) and a mute flag; either may be `None` to leave that attribute alone.
 
 /// Build and send a Props POD setting channelVolumes and/or mute on a node.
@@ -126,5 +126,39 @@ pub(super) fn set_device_route(
 	match pipewire::spa::pod::Pod::from_bytes(&bytes) {
 		Some(pod) => device.set_param(ParamType::Route, 0, pod),
 		None => log::warn!("Failed to build Route POD from bytes"),
+	}
+}
+
+/// Switch a device to the profile with this index. Not saved: the switch serves
+/// the input just picked, and the device keeps the profile the user chose for it.
+pub(super) fn set_device_profile(device: &pipewire::device::Device, index: i32) {
+	use pipewire::spa::param::ParamType;
+	use pipewire::spa::pod::{Object, Property, PropertyFlags, Value, serialize::PodSerializer};
+
+	let profile = Value::Object(Object {
+		type_: pipewire::spa::sys::SPA_TYPE_OBJECT_ParamProfile,
+		id: pipewire::spa::sys::SPA_PARAM_Profile,
+		properties: vec![
+			Property {
+				key: pipewire::spa::sys::SPA_PARAM_PROFILE_index,
+				flags: PropertyFlags::empty(),
+				value: Value::Int(index),
+			},
+			Property {
+				key: pipewire::spa::sys::SPA_PARAM_PROFILE_save,
+				flags: PropertyFlags::empty(),
+				value: Value::Bool(false),
+			},
+		],
+	});
+
+	let mut bytes = Vec::new();
+	if PodSerializer::serialize(std::io::Cursor::new(&mut bytes), &profile).is_err() {
+		log::warn!("Failed to serialize Profile POD");
+		return;
+	}
+	match pipewire::spa::pod::Pod::from_bytes(&bytes) {
+		Some(pod) => device.set_param(ParamType::Profile, 0, pod),
+		None => log::warn!("Failed to build Profile POD from bytes"),
 	}
 }

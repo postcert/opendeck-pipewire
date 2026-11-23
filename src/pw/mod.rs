@@ -16,9 +16,11 @@
 //! `Route` instead (the `pod` submodule); plain software sinks use node Props.
 //!
 //! Submodules: `types` (published data), `handle` (the action-facing API),
-//! `backend` (the loop thread), `pod` (SPA POD writes).
+//! `backend` (the loop thread), `pod` (SPA POD writes), `bluez` (waking a
+//! Bluetooth headset microphone).
 
 mod backend;
+mod bluez;
 mod handle;
 mod pod;
 mod types;

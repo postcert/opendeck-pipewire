@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Input Device switches to a Bluetooth headset's microphone** while the headset
+  is in a playback-only profile: the key switches it to its headset profile.
 - **Hidden internal inputs** (`Audio/Source/Internal`), such as a Bluetooth
   headset's raw microphone, no longer appear in the device lists.
 

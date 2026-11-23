@@ -106,7 +106,10 @@ channel.
 to a device picked earlier in another tool. Virtual devices
 (`Audio/Sink/Virtual`, `Audio/Source/Virtual`), such as a filter chain's
 noise-cancelled mic, are listed with the others; WirePlumber's hidden
-`Internal` nodes are not.
+`Internal` nodes are not. Picking the microphone of a **Bluetooth headset** that is in a
+playback-only profile (A2DP) switches the headset to a profile with a microphone
+(headset / hands-free) first, as desktop sound settings do; the switch is not
+saved, so the headset keeps the profile you chose for it.
 
 Volume changes are applied on the **device Route** for sinks with a hardware
 mixer (such as USB headsets) and on the **node Props** for software
