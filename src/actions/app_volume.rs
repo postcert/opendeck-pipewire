@@ -1,8 +1,8 @@
 //! Output App Volume action: controls the volume (and, on dial press, mute) of every
-//! audio stream belonging to a chosen application.
+//! audio stream belonging to one or more chosen applications.
 //!
-//! The key/encoder shows the app name and a live level bar aggregated across the
-//! app's streams (mean volume; muted only when every stream is).
+//! The key/encoder shows the label and a live level bar aggregated across the
+//! apps' streams (mean volume; muted only when every stream is).
 
 use openaction::*;
 use serde::{Deserialize, Serialize};
@@ -16,8 +16,12 @@ use crate::ui::VolumeUi;
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct AppVolumeSettings {
-	/// `application.name` to control (e.g. "Firefox", "spotify").
+	/// `application.name` to control (e.g. "Firefox", "spotify"). Superseded by
+	/// `apps`; still read for instances saved before groups existed.
 	pub app: Option<String>,
+	/// `application.name`s controlled together as one group (e.g. a "Music" dial
+	/// for Firefox, YouTube Music and Plexamp).
+	pub apps: Vec<String>,
 	/// Custom label shown on the key.
 	pub name: String,
 	/// Step per key press / dial tick, in percent (clamped to 1–20).
@@ -36,6 +40,7 @@ impl Default for AppVolumeSettings {
 	fn default() -> Self {
 		Self {
 			app: None,
+			apps: Vec::new(),
 			name: String::new(),
 			step: 5,
 			mode: super::KeyMode::Up,
@@ -51,14 +56,32 @@ struct AppsMessage {
 	apps: Vec<AppDesc>,
 }
 
-/// The key label: the custom name if set, else the application name, else "App".
+impl AppVolumeSettings {
+	/// The applications this instance controls: `apps`, or the single legacy `app`.
+	pub fn targets(&self) -> Vec<String> {
+		let apps: Vec<String> = self
+			.apps
+			.iter()
+			.filter(|a| !a.is_empty())
+			.cloned()
+			.collect();
+		if !apps.is_empty() {
+			return apps;
+		}
+		self.app.iter().filter(|a| !a.is_empty()).cloned().collect()
+	}
+}
+
+/// The key label: the custom name if set, else the application names, else "App".
 pub fn label(settings: &AppVolumeSettings) -> String {
 	if !settings.name.is_empty() {
 		return settings.name.clone();
 	}
-	match settings.app.as_deref().filter(|s| !s.is_empty()) {
-		Some(app) => app.to_owned(),
-		None => "App".to_owned(),
+	let targets = settings.targets();
+	if targets.is_empty() {
+		"App".to_owned()
+	} else {
+		targets.join(", ")
 	}
 }
 
@@ -168,15 +191,15 @@ impl Action for AppVolumeAction {
 }
 
 impl AppVolumeAction {
-	/// The chosen app's name, if one is set and non-empty.
-	fn app<'a>(&self, settings: &'a AppVolumeSettings) -> Option<&'a str> {
-		settings.app.as_deref().filter(|s| !s.is_empty())
+	/// The chosen apps, or `None` when none is configured.
+	fn apps(&self, settings: &AppVolumeSettings) -> Option<Vec<String>> {
+		Some(settings.targets()).filter(|apps| !apps.is_empty())
 	}
 
-	/// Live aggregate (volume_cubic, mute) of the chosen app's streams, or `None`
-	/// when no app is configured or it isn't currently playing.
+	/// Live aggregate (volume_cubic, mute) of the chosen apps' streams, or `None`
+	/// when no app is configured or none of them is currently playing.
 	fn state(&self, settings: &AppVolumeSettings) -> Option<(f32, bool)> {
-		self.app(settings).and_then(|a| self.pw.app_state(a))
+		self.apps(settings).and_then(|a| self.pw.app_state(&a))
 	}
 
 	async fn adjust(
@@ -185,19 +208,17 @@ impl AppVolumeAction {
 		settings: &AppVolumeSettings,
 		delta_cubic: f32,
 	) -> OpenActionResult<()> {
-		let Some(app) = self.app(settings) else {
+		let Some(apps) = self.apps(settings) else {
 			return Ok(());
 		};
-		let live = self.pw.app_state(app);
+		let live = self.pw.app_state(&apps);
 		let (cur, mute) = live.unwrap_or((0.0, false));
 		// Adjusting the volume of a muted app unmutes it.
 		if mute {
-			self.pw
-				.send(Command::SetAppMute(app.to_owned(), Some(false)));
+			self.pw.send(Command::SetAppMute(apps.clone(), Some(false)));
 		}
 		let delta = settings.ui.limit_delta(cur, delta_cubic);
-		self.pw
-			.send(Command::AdjustAppVolume(app.to_owned(), delta));
+		self.pw.send(Command::AdjustAppVolume(apps, delta));
 		// Optimistic render so the bar moves instantly (the real Props event will
 		// reconcile a moment later).
 		let next = (cur + delta).clamp(0.0, settings.ui.max_cubic());
@@ -210,13 +231,13 @@ impl AppVolumeAction {
 		instance: &Instance,
 		settings: &AppVolumeSettings,
 	) -> OpenActionResult<()> {
-		let Some(app) = self.app(settings) else {
+		let Some(apps) = self.apps(settings) else {
 			return Ok(());
 		};
-		self.pw.send(Command::SetAppMute(app.to_owned(), None));
+		let live = self.pw.app_state(&apps);
+		self.pw.send(Command::SetAppMute(apps, None));
 		// The command is applied asynchronously, so render the flipped state
 		// optimistically (the Props event will reconcile a moment later).
-		let live = self.pw.app_state(app);
 		let (vol, mute) = live.unwrap_or((0.0, false));
 		self.render(instance, settings, live.is_some(), vol, !mute)
 			.await
@@ -262,5 +283,21 @@ mod tests {
 		};
 		assert_eq!(label(&plain), "Brave");
 		assert_eq!(label(&AppVolumeSettings::default()), "App");
+	}
+
+	#[test]
+	fn targets_prefer_group_over_legacy_app() {
+		let group = AppVolumeSettings {
+			app: Some("Firefox".to_owned()),
+			apps: vec!["Firefox".to_owned(), "".to_owned(), "Plexamp".to_owned()],
+			..AppVolumeSettings::default()
+		};
+		assert_eq!(group.targets(), ["Firefox", "Plexamp"]);
+		assert_eq!(label(&group), "Firefox, Plexamp");
+		let legacy = AppVolumeSettings {
+			app: Some("Firefox".to_owned()),
+			..AppVolumeSettings::default()
+		};
+		assert_eq!(legacy.targets(), ["Firefox"]);
 	}
 }

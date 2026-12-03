@@ -35,18 +35,19 @@
 				mute.value = settings.mute_color ?? "#ff3b30";
 				unavailable.value = settings.unavailable_color ?? "#eab308";
 
-				// The app the key controls: the user's live pick once they touch the
-				// picker, the saved setting until then.
-				let current = settings.app ?? "";
+				// The apps the key controls, as one group: the saved list, or the
+				// single app saved before groups existed.
+				let selected = (settings.apps && settings.apps.length) ? [...settings.apps] : (settings.app ? [settings.app] : []);
+				let lastApps = [];
+				let lastLoaded = false;
 
 				const useName = document.getElementById("useName");
 				let customName = settings.name ?? "";
 				// Checked = use the application's own name; unchecked frees a custom label.
 				useName.checked = !customName;
-				const appDesc = () => (app.value && app.selectedOptions[0]) ? app.selectedOptions[0].text : "";
 				syncLabel = () => {
 					name.disabled = useName.checked;
-					name.value = useName.checked ? (appDesc() || current) : customName;
+					name.value = useName.checked ? selected.join(", ") : customName;
 					fitRows();
 				};
 				// One row per line of the label, so a multiline one shows whole.
@@ -89,7 +90,9 @@
 						event: "setSettings",
 						context: context,
 						payload: {
-							app: app.value,
+							apps: selected,
+							// Kept for plugin versions without groups.
+							app: selected[0] ?? "",
 							// Use the tracked custom label, not the live field: when
 							// "Application name" is checked the field still shows
 							// the (disabled) application name.
@@ -107,29 +110,32 @@
 				};
 
 				const warning = document.getElementById("warning");
+				// One checkbox per playing app, plus any picked app that isn't playing
+				// right now (it stays in the group and is marked as such).
 				const renderApps = (apps, loaded) => {
-					// Preserve the live pick across re-renders: the list can be
-					// re-delivered, which would otherwise wipe a just-picked app.
-					current = app.value || current;
+					lastApps = apps;
+					lastLoaded = loaded;
 					app.innerHTML = "";
-					app.appendChild(new Option("— select application —", ""));
-					let found = false;
-					for (const a of apps) {
-						const option = new Option(a.name, a.name);
-						if (a.name == current) {
-							option.selected = true;
-							found = true;
-						}
-						app.appendChild(option);
+					const playing = apps.map((a) => a.name);
+					const names = [...playing, ...selected.filter((n) => !playing.includes(n))];
+					for (const n of names) {
+						const row = document.createElement("label");
+						row.className = "cap app-row";
+						const box = document.createElement("input");
+						box.type = "checkbox";
+						box.checked = selected.includes(n);
+						box.addEventListener("change", () => {
+							selected = box.checked ? [...selected, n] : selected.filter((s) => s != n);
+							update();
+							syncLabel();
+							renderApps(lastApps, lastLoaded);
+						});
+						row.appendChild(box);
+						row.appendChild(document.createTextNode(" " + n + (loaded && !playing.includes(n) ? " (not playing)" : "")));
+						app.appendChild(row);
 					}
-					// Keep the saved app shown even before the list arrives, or if it
-					// isn't currently playing; warn once the list has actually loaded.
-					if (current && !found) {
-						const option = new Option(current, current);
-						option.selected = true;
-						app.appendChild(option);
-					}
-					warning.style.display = loaded && current && !found ? "" : "none";
+					if (!names.length) app.textContent = loaded ? "No application is playing audio." : "Loading…";
+					warning.style.display = loaded && selected.some((n) => !playing.includes(n)) ? "" : "none";
 					// Refresh the greyed "application name" label now the names are in.
 					syncLabel();
 				};
@@ -149,15 +155,13 @@
 	<body>
 		<div class="sdpi-wrapper">
 			<div class="action-title">Output App Volume</div>
-			<div class="action-desc">Adjust a specific application's volume (aggregated across its streams). On a keypad, choose whether a press raises, lowers, or mutes; an encoder rotates for volume and presses to mute.</div>
+			<div class="action-desc">Adjust the volume of one application, or several as a group (aggregated across their streams). On a keypad, choose whether a press raises, lowers, or mutes; an encoder rotates for volume and presses to mute.</div>
 			<div class="sdpi-item">
-				<div class="sdpi-item-label">Application</div>
-				<select id="app" class="sdpi-item-value select" onchange="update(); syncLabel()">
-					<option value="">— select application —</option>
-				</select>
+				<div class="sdpi-item-label">Applications</div>
+				<div id="app" class="sdpi-item-value app-list"></div>
 			</div>
 			<div id="warning" style="display: none; margin: -4px 0 8px; color: #f7821b; font-size: 9pt">
-				⚠ The saved application isn't currently running.
+				⚠ A selected application isn't currently playing; it joins the group when it does.
 			</div>
 			<div class="sdpi-item">
 				<div class="sdpi-item-label">Label</div>

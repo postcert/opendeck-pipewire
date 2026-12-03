@@ -95,15 +95,20 @@ impl PwHandle {
 		self.stream_sinks.lock().unwrap().get(stream).cloned()
 	}
 
-	/// Live aggregate (volume_cubic, mute) of an app's streams by
-	/// `application.name`, if it is currently producing audio.
-	pub fn app_state(&self, name: &str) -> Option<(f32, bool)> {
-		self.apps
-			.lock()
-			.unwrap()
+	/// Live aggregate (volume_cubic, mute) of these apps' streams by
+	/// `application.name`: the mean volume of the apps currently producing
+	/// audio, muted only when every one is. `None` when none of them is playing.
+	pub fn app_state(&self, names: &[String]) -> Option<(f32, bool)> {
+		let apps = self.apps.lock().unwrap();
+		let playing: Vec<&AppDesc> = apps
 			.iter()
-			.find(|a| a.name == name)
-			.map(|a| (a.volume_cubic, a.mute))
+			.filter(|a| names.iter().any(|n| n.eq_ignore_ascii_case(&a.name)))
+			.collect();
+		if playing.is_empty() {
+			return None;
+		}
+		let volume = playing.iter().map(|a| a.volume_cubic).sum::<f32>() / playing.len() as f32;
+		Some((volume, playing.iter().all(|a| a.mute)))
 	}
 
 	/// Subscribe to state-change notifications. `changed()` on the returned

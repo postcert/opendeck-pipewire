@@ -800,38 +800,31 @@ fn on_command(inner: &Rc<RefCell<Inner>>, cmd: Command) {
 			}
 			return;
 		}
-		Command::AdjustAppVolume(app, delta) => {
+		Command::AdjustAppVolume(apps, delta) => {
 			let b = inner.borrow();
 			let mut matched = 0;
 			for n in b.nodes.values().filter(|n| n.is_stream) {
-				if n.app_name
-					.as_deref()
-					.is_some_and(|a| a.eq_ignore_ascii_case(app))
-				{
+				if n.app_name.as_deref().is_some_and(|a| app_matches(apps, a)) {
 					let target = (n.volume_cubic + delta).clamp(0.0, 1.5);
 					set_node_props(&n.proxy, Some(cubic_to_linear(target)), None);
 					matched += 1;
 				}
 			}
 			if matched == 0 {
-				log::warn!("No active streams for app '{app}'");
+				log::warn!("No active streams for apps {apps:?}");
 			}
 			return;
 		}
-		Command::SetAppMute(app, value) => {
+		Command::SetAppMute(apps, value) => {
 			let b = inner.borrow();
 			let streams: Vec<&NodeRef> = b
 				.nodes
 				.values()
 				.filter(|n| n.is_stream)
-				.filter(|n| {
-					n.app_name
-						.as_deref()
-						.is_some_and(|a| a.eq_ignore_ascii_case(app))
-				})
+				.filter(|n| n.app_name.as_deref().is_some_and(|a| app_matches(apps, a)))
 				.collect();
-			// Toggle the app as a whole: it counts as muted only when every stream
-			// is, so one press always flips all its streams together (keeping them
+			// Toggle the apps as a whole: they count as muted only when every stream
+			// is, so one press always flips all their streams together (keeping them
 			// in sync rather than each toggling on its own state).
 			let currently_muted = !streams.is_empty() && streams.iter().all(|n| n.mute);
 			let mute = value.unwrap_or(!currently_muted);
@@ -1191,6 +1184,11 @@ fn cubic_to_linear(cubic: f32) -> f32 {
 }
 fn linear_to_cubic(linear: f32) -> f32 {
 	linear.cbrt()
+}
+
+/// Whether a stream's `application.name` is one of `apps` (case-insensitive).
+fn app_matches(apps: &[String], name: &str) -> bool {
+	apps.iter().any(|a| a.eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]

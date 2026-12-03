@@ -242,8 +242,7 @@ pub async fn refresh_all(pw: &PwHandle, refresher: &Refresher) {
 		let Some(settings) = app.get(&inst.instance_id) else {
 			continue;
 		};
-		let target = settings.app.as_deref().filter(|s| !s.is_empty());
-		let live = target.and_then(|a| pw.app_state(a));
+		let live = pw.app_state(&settings.targets());
 		let (vol, mute) = live.unwrap_or((0.0, false));
 		let text = app_volume::label(settings);
 		let _ = display::app(

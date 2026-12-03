@@ -18,10 +18,10 @@ pub enum Command {
 	/// on the stream's node in the "default" metadata. Used to switch where a
 	/// virtual sink sends its output without disturbing the apps feeding it.
 	SetStreamTarget { stream: String, target: String },
-	/// Change the volume of every stream of an app by this cubic delta.
-	AdjustAppVolume(String, f32),
-	/// Set mute on every stream of an app. `None` toggles.
-	SetAppMute(String, Option<bool>),
+	/// Change the volume of every stream of these apps by this cubic delta.
+	AdjustAppVolume(Vec<String>, f32),
+	/// Set mute on every stream of these apps. `None` toggles them as a group.
+	SetAppMute(Vec<String>, Option<bool>),
 	/// Change a specific sink's volume (by `node.name`) by this cubic delta.
 	AdjustSinkVolume(String, f32),
 	/// Set mute on a specific sink (by `node.name`). `None` toggles.

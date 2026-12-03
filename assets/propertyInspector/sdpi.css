@@ -704,7 +704,8 @@ select {
 	background-repeat: no-repeat;
 }
 
-.label-row input[type="checkbox"] {
+.label-row input[type="checkbox"],
+.app-row input[type="checkbox"] {
 	display: inline-block !important;
 	-webkit-appearance: checkbox !important;
 	appearance: checkbox !important;
@@ -759,4 +760,20 @@ select {
 	opacity: 0.5;
 	color: #969696;
 	cursor: default;
+}
+
+/* App Volume's application checklist: one checkbox per app. */
+.app-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	font-size: 9pt;
+	color: #d8d8d8;
+}
+
+.app-row {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	cursor: pointer;
 }
